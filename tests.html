@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rittenstaat | Browsertests</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <h1>Browsertests</h1>
+    <p>Deze tests gebruiken tijdelijke opslag in het testvenster. Je echte declaraties worden niet gewijzigd.</p>
+    <ol id="results" aria-live="polite"></ol>
+    <iframe id="app" src="index.html" title="Declaratie-app voor tests" style="width: 100%; height: 600px; border: 1px solid #cbd8e5;"></iframe>
+  </main>
+  <script>
+    "use strict";
+    document.querySelector("#app").addEventListener("load", (event) => {
+      const app = event.target.contentWindow;
+      const doc = app.document;
+      const form = doc.querySelector("#claim-form");
+      const key = "rittenstaat.claims.v1";
+      const prototype = app.Storage.prototype;
+      const originalGet = prototype.getItem;
+      const originalSet = prototype.setItem;
+      let stored = null;
+      let failWrite = false;
+      const assert = (condition, text) => { if (!condition) throw new Error(text); };
+      const fill = (overrides = {}) => {
+        const values = { date: "2026-12-07", departure: "Utrecht", destination: "Amsterdam", kilometers: "12.5", amount: "2.88", vat: "0", ...overrides };
+        for (const [name, value] of Object.entries(values)) {
+          form.elements[name].value = value;
+          form.elements[name].dispatchEvent(new app.Event("input", { bubbles: true }));
+        }
+      };
+      const test = (name, run) => {
+        const result = document.createElement("li");
+        try {
+          run();
+          result.textContent = `Geslaagd: ${name}`;
+        } catch (error) {
+          result.textContent = `Mislukt: ${name}: ${error.message}`;
+          result.dataset.failed = "true";
+          console.error(name, error);
+        }
+        document.querySelector("#results").append(result);
+      };
+      prototype.getItem = function (name) { return name === key ? stored : originalGet.call(this, name); };
+      prototype.setItem = function (name, value) {
+        if (name !== key) throw new Error("Onverwachte opslag tijdens de test.");
+        if (failWrite) throw new app.DOMException("Gesimuleerde volle opslag", "QuotaExceededError");
+        stored = value;
+      };
+      try {
+        app.loadClaims();
+        test("Verplichte velden en ongeldige kilometers worden geweigerd", () => {
+          form.reset();
+          assert(!form.checkValidity(), "Een leeg formulier is geldig.");
+          fill({ kilometers: "-1" });
+          assert(!form.checkValidity(), "Negatieve kilometers zijn geldig.");
+          fill({ kilometers: "12.555" });
+          assert(!form.checkValidity(), "Te veel decimalen zijn geldig.");
+        });
+        test("Spaties en btw boven het totaal worden geweigerd", () => {
+          fill({ departure: "   " });
+          form.requestSubmit();
+          assert(!form.elements.departure.validity.valid && stored === null, "Een lege route is opgeslagen.");
+          fill({ vat: "3" });
+          form.requestSubmit();
+          assert(!form.elements.vat.validity.valid && stored === null, "Te hoge btw is opgeslagen.");
+        });
+        test("Indienen bewaart exacte bedragen, toont tekst veilig en telt ritten op", () => {
+          fill({ destination: "<img src=x onerror=alert(1)>" });
+          form.requestSubmit();
+          const claim = JSON.parse(stored)[0];
+          assert(claim.amountCents === 288 && claim.vatCents === 0 && claim.kilometers === 12.5, "Bedragen of kilometers wijken af.");
+          assert(doc.querySelectorAll("#claim-list img").length === 0, "Route-invoer wordt als HTML verwerkt.");
+          assert(!doc.querySelector("#submit-message").hidden, "Bevestiging ontbreekt.");
+          fill({ amount: "1.12" });
+          form.requestSubmit();
+          app.loadClaims();
+          assert(doc.querySelectorAll(".claim-item").length === 2, "Opgeslagen ritten worden niet geladen.");
+          assert(doc.querySelector("#total-amount").textContent.replace(/\s/g, "") === "\u20ac4,00", "Totaal is niet exact 4 euro.");
+        });
+        test("Opslagfouten behouden invoer en ongeldige opslag wordt niet overschreven", () => {
+          const before = stored;
+          failWrite = true;
+          fill();
+          form.requestSubmit();
+          assert(stored === before && form.elements.departure.value === "Utrecht", "Invoer of opgeslagen gegevens zijn gewijzigd.");
+          assert(doc.querySelector("#submit-message").classList.contains("error"), "Opslagfout is niet zichtbaar.");
+          failWrite = false;
+          stored = "{invalid";
+          app.loadClaims();
+          assert(form.elements.departure.matches(":disabled") && !doc.querySelector("#storage-error").hidden, "Indienen is niet geblokkeerd.");
+          assert(stored === "{invalid", "Ongeldige opslag is overschreven.");
+        });
+      } finally {
+        prototype.getItem = originalGet;
+        prototype.setItem = originalSet;
+      }
+    }, { once: true });
+  </script>
+</body>
+</html>
